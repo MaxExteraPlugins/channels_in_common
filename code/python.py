@@ -10,9 +10,9 @@ from ui.settings import Divider, Header, Switch, Text
 
 __id__ = "channels_in_common"
 __name__ = "Channels in Common"
-__description__ = "Adds a Channels tab to user profiles showing broadcast channels where you are an admin and whether the user is subscribed to them."
+__description__ = "[EN]: Channels tab in user profiles. Shows the channels you admin and whether the user is subscribed to them.\n\n[RU]: Вкладка «Каналы» в профилях пользователей. Показывает каналы, где вы админ, и подписан ли на них пользователь."
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 __icon__ = "MaxExteraPluginsStickers/39"
 __min_version__ = "12.10.6"
 __app_version__ = ">=12.1.1"
