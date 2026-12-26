@@ -12,9 +12,9 @@ __id__ = "channels_in_common"
 __name__ = "Channels in Common"
 __description__ = "[EN]: Channels tab in user profiles. Shows the channels you admin and whether the user is subscribed to them.\n\n[RU]: Вкладка «Каналы» в профилях пользователей. Показывает каналы, где вы админ, и подписан ли на них пользователь."
 __author__ = "@itNotMax - @MaxExteraPlugins"
-__version__ = "1.0.1"
+__version__ = "1.0.2"
 __icon__ = "MaxExteraPluginsStickers/39"
-__min_version__ = "12.10.6"
+__min_version__ = "13.1.1"
 __app_version__ = ">=12.1.1"
 __sdk_version__ = ">=1.4.3.3"
 
@@ -92,7 +92,20 @@ def _read_dex_payload():
         text = f.read()
     if ("# " + DEX_BEGIN) not in text or ("# " + DEX_END) not in text:
         return None
-    body = text.split("# " + DEX_BEGIN, 1)[1].split("# " + DEX_END, 1)[0]
+    body = text.split("# " + DEX_BEGIN, 1)[1].split("# " + DEX_END, 1)[0].strip()
+    if not body:
+        return None
+    if "_DEX_PAYLOAD" in body:
+        import ast
+        tree = ast.parse(body)
+        for node in tree.body:
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id == "_DEX_PAYLOAD":
+                        val = ast.literal_eval(node.value)
+                        if val:
+                            return zlib.decompress(base64.b64decode(val))
+        return None
     payload = "".join(
         line.strip()[1:].strip()
         for line in body.splitlines()
@@ -175,7 +188,7 @@ class AuthorChannelHelper:
             lang = str(LocaleController.getInstance().getCurrentLocale().getLanguage() or "").lower()
             return lang in ("ru", "be", "uk", "kk")
         except Exception:
-            return True
+            return False
 
     @classmethod
     def tr(cls, key: str) -> str:

@@ -96,8 +96,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class Main {
 
     private static final String TAG = "ChannelsInCommon";
-    public static final String VERSION = "1.0.0";
-    public static final int VERSION_CODE = 22;
+    public static final String VERSION = "1.0.2";
+    public static final int VERSION_CODE = 23;
     public static final int TAB_ID = 1078;
     private static final String PREFS_NAME = "channels_in_common_prefs";
 
@@ -112,6 +112,7 @@ public class Main {
     private static final int CHANNELS_FILTER_HIDE_SELECTED = 0;
     private static final int CHANNELS_FILTER_ONLY_SELECTED = 1;
     private static final String CACHE_KEY_PREFIX = "cache_";
+    private static final String CACHE_TS_KEY_PREFIX = "cache_ts_";
     private static final String SELECTED_CHANNELS_KEY = "selected_channel_ids";
     private static final int MAX_CACHED_USERS = 100;
     private static final ExecutorService cacheExecutor = Executors.newSingleThreadExecutor();
@@ -150,7 +151,6 @@ public class Main {
     private static Field smlProfileActivityField;
     private static Field smlMediaPagesField;
     private static Field mediaPageSelectedTypeField;
-    private static Field tabStripDelegateField;
     private static Field paMediaCounterField;
     private static boolean paMediaCounterFieldChecked = false;
     private static Method paSetMediaCounterTextMethod;
@@ -512,24 +512,38 @@ public class Main {
                     }
                     SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
                     SharedPreferences.Editor ed = prefs.edit();
-                    String targetKey = CACHE_KEY_PREFIX + state.account + "_" + state.userId;
+                    String suffix = state.account + "_" + state.userId;
+                    String targetKey = CACHE_KEY_PREFIX + suffix;
                     ed.putString(targetKey, arr.toString());
+                    ed.putLong(CACHE_TS_KEY_PREFIX + suffix, System.currentTimeMillis());
 
-                    // Simple bound on stored cache entries
+                    // Evict oldest cache entry when exceeding MAX_CACHED_USERS
                     Map<String, ?> all = prefs.getAll();
                     if (all != null) {
                         int count = 0;
-                        String toRemove = null;
+                        String oldestKey = null;
+                        long oldestTs = Long.MAX_VALUE;
                         for (String k : all.keySet()) {
-                            if (k != null && k.startsWith(CACHE_KEY_PREFIX)) {
+                            if (k != null && k.startsWith(CACHE_KEY_PREFIX) && !k.startsWith(CACHE_TS_KEY_PREFIX)) {
                                 count++;
-                                if (toRemove == null && !k.equals(targetKey)) {
-                                    toRemove = k;
+                                if (!k.equals(targetKey)) {
+                                    String entrySuffix = k.substring(CACHE_KEY_PREFIX.length());
+                                    long ts = 0L;
+                                    Object tsObj = all.get(CACHE_TS_KEY_PREFIX + entrySuffix);
+                                    if (tsObj instanceof Long) {
+                                        ts = (Long) tsObj;
+                                    }
+                                    if (oldestKey == null || ts < oldestTs) {
+                                        oldestTs = ts;
+                                        oldestKey = k;
+                                    }
                                 }
                             }
                         }
-                        if (count > MAX_CACHED_USERS && toRemove != null) {
-                            ed.remove(toRemove);
+                        if (count > MAX_CACHED_USERS && oldestKey != null) {
+                            String oldestSuffix = oldestKey.substring(CACHE_KEY_PREFIX.length());
+                            ed.remove(oldestKey);
+                            ed.remove(CACHE_TS_KEY_PREFIX + oldestSuffix);
                         }
                     }
                     ed.apply();
@@ -727,6 +741,39 @@ public class Main {
         void onLoaded(List<TLRPC.Chat> channels);
     }
 
+    private static boolean hasAnyAdminChannel(int account) {
+        MessagesController mc = MessagesController.getInstance(account);
+        if (mc == null) {
+            return false;
+        }
+        try {
+            Map<Long, TLRPC.Chat> chatsMap = mc.getChats();
+            if (chatsMap != null) {
+                for (TLRPC.Chat chat : chatsMap.values()) {
+                    if (isMyAdminChannel(chat) && isChannelAllowedByFilter(chat.id)) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        try {
+            ArrayList<TLRPC.Dialog> dialogs = mc.getAllDialogs();
+            if (dialogs != null) {
+                for (int i = 0; i < dialogs.size(); i++) {
+                    TLRPC.Dialog d = dialogs.get(i);
+                    if (d == null || d.id >= 0) {
+                        continue;
+                    }
+                    TLRPC.Chat chat = mc.getChat(-d.id);
+                    if (isMyAdminChannel(chat) && isChannelAllowedByFilter(chat.id)) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
     private static List<TLRPC.Chat> getAdminChannels(int account) {
         List<TLRPC.Chat> all = getAllAdminChannels(account);
         ArrayList<TLRPC.Chat> filtered = new ArrayList<>(all.size());
@@ -883,7 +930,7 @@ public class Main {
         }
         if (clsReqGetParticipant == null || fldReqChannel == null || fldReqParticipant == null || cmSendRequestMethod == null) {
             item.status = STATUS_ERROR;
-            item.errorText = "API unavailable";
+            item.errorText = str("api_unavailable");
             state.checkedCount.incrementAndGet();
             scheduleNotify(state.account, state.userId, state);
             return;
@@ -1102,7 +1149,7 @@ public class Main {
                 if (cfgExcludeBots && readBoolField(user, fldUserBot, "bot")) {
                     return;
                 }
-                if (getAdminChannels(account).isEmpty()) {
+                if (!hasAnyAdminChannel(account)) {
                     return;
                 }
 
@@ -1462,7 +1509,6 @@ public class Main {
 
         private int activeFilter;
         private int lastTopInset = 0;
-        private boolean manualRefreshing = false;
         private final List<ChannelCheckItem> visibleItems = new ArrayList<>();
 
         private int computeTopInset() {
@@ -1542,7 +1588,6 @@ public class Main {
             refreshBtn.setOnClickListener(new OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    manualRefreshing = true;
                     ensureScanStarted(ChannelsLayout.this.account, ChannelsLayout.this.userId, true);
                     refreshUi(false);
                 }
@@ -1629,7 +1674,6 @@ public class Main {
                         activeFilter = FILTER_ALL;
                         refreshUi(false);
                     } else {
-                        manualRefreshing = true;
                         ensureScanStarted(ChannelsLayout.this.account, ChannelsLayout.this.userId, true);
                         refreshUi(false);
                     }
@@ -1856,9 +1900,6 @@ public class Main {
             styleTab(pillPresent, indPresent, str("filter_present") + " " + present, activeFilter == FILTER_PRESENT);
             styleTab(pillAbsent, indAbsent, str("filter_absent") + " " + absent, activeFilter == FILTER_ABSENT);
 
-            if (!scanning) {
-                manualRefreshing = false;
-            }
             int denom = state != null ? state.items.size() : 0;
             float progress = denom > 0 ? Math.min(1f, Math.max(0f, (float) checked / denom)) : 0f;
             refreshRing.setColors(accent, Theme.multAlpha(textGray, 0.16f));
@@ -2398,6 +2439,7 @@ public class Main {
             if ("picker_selected".equals(key)) return "Выбрано: ";
             if ("picker_empty".equals(key)) return "Нет каналов с правами администратора";
             if ("channel_label".equals(key)) return "Канал";
+            if ("api_unavailable".equals(key)) return "API недоступно";
         } else {
             if ("tab_label".equals(key)) return "Channels";
             if ("filter_all".equals(key)) return "All";
@@ -2429,6 +2471,7 @@ public class Main {
             if ("picker_selected".equals(key)) return "Selected: ";
             if ("picker_empty".equals(key)) return "No admin channels found";
             if ("channel_label".equals(key)) return "Channel";
+            if ("api_unavailable".equals(key)) return "API unavailable";
         }
         return key;
     }
